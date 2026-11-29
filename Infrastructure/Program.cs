@@ -20,8 +20,15 @@ using Infrastructure.Dal.Repositories.FavoriteDrugRepositories;
 using Infrastructure.Dal.Repositories.UserProfileRepositories;
 using Infrastructure.Geocoding;
 using Infrastructure.Kafka;
+using Infrastructure.Middleware;
 using Infrastructure.Parsing;
 using Infrastructure.SemanticSearch;
+using Infrastructure.Telemetry;
+using Confluent.Kafka;
+using HealthChecks.UI.Client;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Trace;
 using Microsoft.AspNetCore.OData;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -52,7 +59,11 @@ try
         // исключения логирует ProblemExceptionHandler — без дублей
         .MinimumLevel.Override("Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware", LogEventLevel.Fatal)
         .Enrich.FromLogContext()
-        .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}"));
+        .Enrich.WithMachineName()
+        .Enrich.WithEnvironmentName()
+        .Enrich.WithThreadId()
+        .WriteTo.Console(outputTemplate:
+            "[{Timestamp:HH:mm:ss} {Level:u3}] [{CorrelationId}] {SourceContext}: {Message:lj}{NewLine}{Exception}"));
 
     #region Options
 
@@ -145,13 +156,46 @@ try
 
     builder.Services.AddProblemDetails();
     builder.Services.AddExceptionHandler<ProblemExceptionHandler>();
-    builder.Services.AddHealthChecks().AddCheck<DatabaseHealthCheck>("database");
+    // /health — только БД (живость API); /health/ready — все зависимости, включая Kafka, если она включена.
+    var healthChecks = builder.Services.AddHealthChecks()
+        .AddCheck<DatabaseHealthCheck>("database", tags: ["db", "ready"]);
+    var kafkaOptions = builder.Configuration.GetSection(KafkaOptions.Section).Get<KafkaOptions>() ?? new KafkaOptions();
+    if (kafkaOptions.Enabled)
+        healthChecks.AddKafka(new ProducerConfig { BootstrapServers = kafkaOptions.BootstrapServers, MessageTimeoutMs = 3000 },
+            name: "kafka", tags: ["broker", "ready"]);
 
     builder.Services.AddControllers()
         .AddOData(options => options.Select().Filter().OrderBy().Expand().Count().SetMaxTop(100)
             .AddRouteComponents("api", GetEdmModel()));
     builder.Services.AddEndpointsApiExplorer();
     builder.Services.AddSwaggerGen();
+
+    #endregion
+
+    #region OpenTelemetry
+
+    // OTLP-экспорт — только если задан адрес коллектора; метрики Prometheus доступны всегда на /metrics.
+    var otlpEndpoint = builder.Configuration["OpenTelemetry:OtlpEndpoint"];
+    builder.Services.AddOpenTelemetry()
+        .WithTracing(tracing =>
+        {
+            tracing
+                .AddSource(DrugsEngineTelemetry.ServiceName)
+                .AddSource(DrugsEngineTelemetry.ParsingActivitySource.Name)
+                .AddSource(DrugsEngineTelemetry.KafkaActivitySource.Name)
+                .AddAspNetCoreInstrumentation()
+                .AddHttpClientInstrumentation();
+            if (!string.IsNullOrWhiteSpace(otlpEndpoint))
+                tracing.AddOtlpExporter(o => o.Endpoint = new Uri(otlpEndpoint));
+        })
+        .WithMetrics(metrics => metrics
+            .AddMeter(DrugsEngineTelemetry.Meter.Name)
+            .AddMeter(DrugsEngineTelemetry.ParsingMeter.Name)
+            .AddMeter(DrugsEngineTelemetry.KafkaMeter.Name)
+            .AddAspNetCoreInstrumentation()
+            .AddHttpClientInstrumentation()
+            .AddRuntimeInstrumentation()
+            .AddPrometheusExporter());
 
     #endregion
 
@@ -165,6 +209,8 @@ try
         await db.Database.MigrateAsync();
     }
 
+    app.UseMiddleware<CorrelationIdMiddleware>();
+    app.UseSerilogRequestLogging();
     app.UseExceptionHandler();
     app.UseStatusCodePages();
 
@@ -175,7 +221,14 @@ try
     }
 
     app.UseRouting();
-    app.MapHealthChecks("/health");
+    app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = c => c.Tags.Contains("db") });
+    app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
+    app.MapHealthChecks("/health/ready", new HealthCheckOptions
+    {
+        Predicate = c => c.Tags.Contains("ready"),
+        ResponseWriter = UIResponseWriter.WriteHealthCheckUIResponse,
+    });
+    app.MapPrometheusScrapingEndpoint();
     app.MapControllers();
 
     await app.RunAsync();

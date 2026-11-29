@@ -30,6 +30,9 @@ public class DrugStoreConfiguration: IEntityTypeConfiguration<DrugStore>
             .IsUnique()
             .HasFilter("\"ExternalKey\" IS NOT NULL");
 
+        builder.HasIndex(ds => new { ds.DrugNetwork, ds.Number })
+            .IsUnique();
+
         builder.HasMany(ds => ds.DrugItems)
             .WithOne(di => di.DrugStore)
             .HasForeignKey(di => di.DrugStoreId);

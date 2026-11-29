@@ -1,5 +1,4 @@
-﻿using Domain.Entities;
-using Domain.Validators.Primitives;
+using Domain.Entities;
 using FluentValidation;
 
 namespace Domain.Validators;
@@ -13,16 +12,17 @@ public class DrugStoreValidator : AbstractValidator<DrugStore>
             .NotEmpty().WithMessage(ValidationMessage.NotEmpty)
             .Length(2, 100).WithMessage(ValidationMessage.WrongLength);
 
+        // 0 — номер ещё не назначен: у источника номеров нет, постоянный номер назначает
+        // CreateOrGetDrugStoreCommandHandler (AssignNumber) перед сохранением. Уникальность — индекс (DrugNetwork, Number).
         RuleFor(ds => ds.Number)
-            .GreaterThan(0).WithMessage(ValidationMessage.IntMustBeGreaterThanZero)
-            .Must((ds ,n) => ExistingDrugStoreNumbers.DrugStoreNumbers.ContainsKey(ds.DrugNetwork))
-            .WithMessage(ValidationMessage.InexesistingNetwork)
-            .Must((ds, n) => ExistingDrugStoreNumbers.DrugStoreNumbers.ContainsKey(ds.DrugNetwork) && !ExistingDrugStoreNumbers.DrugStoreNumbers[ds.DrugNetwork].Contains(ds.Number))
-            .WithErrorCode("100").WithMessage(ValidationMessage.AlreadyExist);
+            .GreaterThanOrEqualTo(0).WithMessage(ValidationMessage.IntMustBeGreaterThanZero);
+
+        RuleFor(ds => ds.PhoneNumber)
+            .NotNull().WithMessage(ValidationMessage.NotNull)
+            .NotEmpty().WithMessage(ValidationMessage.NotEmpty);
 
         RuleFor(ds => ds.Address)
             .NotNull().WithMessage(ValidationMessage.NotNull)
             .NotEmpty().WithMessage(ValidationMessage.NotEmpty);
-
     }
 }

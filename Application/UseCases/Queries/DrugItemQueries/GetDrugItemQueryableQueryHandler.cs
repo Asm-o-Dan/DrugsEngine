@@ -4,17 +4,11 @@ using MediatR;
 
 namespace Application.UseCases.Queries.DrugItemQueries;
 
-public class GetDrugItemQueryableQueryHandler : IRequestHandler<GetDrugItemQueryableQuery,IQueryable<DrugItem>>
+public class GetDrugItemQueryableQueryHandler(IDrugItemReadRepository drugItemReadRepository)
+    : IRequestHandler<GetDrugItemQueryableQuery, IQueryable<DrugItem>>
 {
-   private readonly IDrugItemReadRepository _drugItemReadRepository;
-
-    public GetDrugItemQueryableQueryHandler(IDrugItemReadRepository drugItemReadRepository)
+    public async Task<IQueryable<DrugItem>> Handle(GetDrugItemQueryableQuery request, CancellationToken cancellationToken)
     {
-        _drugItemReadRepository = drugItemReadRepository;
+        return await drugItemReadRepository.GetQueryableAsync(cancellationToken);
     }
-   public async Task<IQueryable<DrugItem>> Handle(GetDrugItemQueryableQuery request, CancellationToken cancellationToken)
-   {
-      var response = await _drugItemReadRepository.GetQueryableAsync(request.QueryOptions, cancellationToken);
-      return response;
-   }
 }

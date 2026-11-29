@@ -19,7 +19,7 @@ public class DrugValidator : AbstractValidator<Drug>
             .NotEmpty().WithMessage(ValidationMessage.NotEmpty)
             .Length(1, 100).WithMessage(ValidationMessage.WrongLength)
             // буквы, цифры и пунктуация из реальных названий: «Сантал 2016», «Пик-фарма/корпорация Олифен», «Dr. Reddy's»
-            .Matches(@"^[\p{L}\p{N} .,'&()/\\+\-""«»№]+$").WithMessage(ValidationMessage.OnlyLettersDigitsSpacesAndDashes);
+            .Matches(@"^[\p{L}\p{N} .,'&()/\\+\-""«»№;:_#]+$").WithMessage(ValidationMessage.OnlyLettersDigitsSpacesAndDashes);
         // Страна необязательна: источник указывает её не всегда.
         When(d => d.CountryCodeId != null, () =>
         {

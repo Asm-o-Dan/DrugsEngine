@@ -49,6 +49,7 @@ public static class CountryCodes
             { "Чехия", "CZ" },
             { "Швейцария", "CH" },
             { "Австрия", "AT" },
+            { "Бельгия", "BE" },
             { "Белгия", "BE" },
             { "Малайзия", "MY" },
             { "Сингапур", "SG" },
@@ -108,7 +109,6 @@ public static class CountryCodes
             { "Сент-Люсия", "LC" },
             { "Сент-Винсент и Гренадины", "VC" },
             // Написания, встречающиеся в прайсах аптек
-            { "Бельгия", "BE" },
             { "Финляндия", "FI" },
             { "Эстония", "EE" },
             { "Литва", "LT" },
@@ -137,17 +137,14 @@ public static class CountryCodes
         };
 
     /// <summary>Код ISO 3166-1 alpha-2 по русскому названию страны (без учёта регистра); null — неизвестна.</summary>
-    public static string? GetCodeByRussianName(string countryName)
+    public static string? GetCodeByRussianName(string? countryName)
     {
-        try
-        {
-            var code = _countryCodes[countryName];
-            return code;
-        }
-        catch
+        if (string.IsNullOrWhiteSpace(countryName))
         {
             return null;
         }
+
+        return _countryCodes.TryGetValue(countryName.Trim(), out var code) ? code : null;
     }
 
     /// <summary>Каноническое русское название страны по коду (первое в справочнике); null — нет в справочнике.</summary>

@@ -11,9 +11,8 @@ namespace Infrastructure.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.DropIndex(
-                name: "IX_DrugItem_DrugId",
-                table: "DrugItem");
+            // Идемпотентно: эту же операцию выполняет миграция из параллельной ветки (main / CatalogApiSupport).
+            migrationBuilder.Sql("DROP INDEX IF EXISTS \"IX_DrugItem_DrugId\";");
 
             migrationBuilder.AlterDatabase()
                 .Annotation("Npgsql:PostgresExtension:pg_trgm", ",,");
@@ -72,17 +71,13 @@ namespace Infrastructure.Migrations
                 WHERE a."DrugId" = b."DrugId" AND a."DrugStoreId" = b."DrugStoreId" AND a.ctid < b.ctid;
                 """);
 
-            migrationBuilder.CreateIndex(
-                name: "IX_DrugStore_DrugNetwork_Number",
-                table: "DrugStore",
-                columns: new[] { "DrugNetwork", "Number" },
-                unique: true);
+            // Идемпотентно: эту же операцию выполняет миграция из параллельной ветки (main / CatalogApiSupport).
+            migrationBuilder.Sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_DrugStore_DrugNetwork_Number\" ON \"DrugStore\" (\"DrugNetwork\", \"Number\");");
 
-            migrationBuilder.CreateIndex(
-                name: "IX_DrugItem_DrugId_DrugStoreId",
-                table: "DrugItem",
-                columns: new[] { "DrugId", "DrugStoreId" },
-                unique: true);
+            // Идемпотентно: эту же операцию выполняет миграция из параллельной ветки (main / CatalogApiSupport).
+            migrationBuilder.Sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_DrugItem_DrugId_DrugStoreId\" ON \"DrugItem\" (\"DrugId\", \"DrugStoreId\");");
 
             migrationBuilder.CreateIndex(
                 name: "IX_Drug_Name_Manufacturer",

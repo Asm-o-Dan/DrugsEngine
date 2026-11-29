@@ -4,6 +4,7 @@ using Application.UseCases.Commands.DrugCommands;
 using Application.UseCases.Commands.DrugStoreCommands;
 using Domain.Entities;
 using MediatR;
+using Microsoft.Extensions.Logging;
 
 namespace Application.UseCases.Commands.DrugItemCommands;
 
@@ -16,13 +17,26 @@ public class CreateOrUpdateDrugItemCommandHandler(
     IDrugItemReadRepository drugItemReadRepository,
     IDrugItemWriteRepository drugItemWriteRepository,
     IUnitOfWork unitOfWork,
-    IMediator mediator) : IRequestHandler<CreateOrUpdateDrugItemCommand, Unit>
+    IMediator mediator,
+    ILogger<CreateOrUpdateDrugItemCommandHandler> logger) : IRequestHandler<CreateOrUpdateDrugItemCommand, Unit>
 {
     public async Task<Unit> Handle(CreateOrUpdateDrugItemCommand request, CancellationToken cancellationToken)
     {
         var parsed = request.DrugItem;
-        var drugId = await mediator.Send(new CreateOrGetDrugCommand(parsed.Drug!), cancellationToken);
-        var drugStoreId = await mediator.Send(new CreateOrGetDrugStoreCommand(parsed.DrugStore), cancellationToken);
+        // Навигационное свойство важнее ключа: парсер создаёт сущности в памяти с новыми Guid, которых нет в БД.
+        // Если навигации нет (DrugItem создан по внешним ключам) — используем ключ как есть.
+        var drugId = parsed.Drug != null
+            ? await mediator.Send(new CreateOrGetDrugCommand(parsed.Drug), cancellationToken)
+            : parsed.DrugId;
+        var drugStoreId = parsed.DrugStore != null
+            ? await mediator.Send(new CreateOrGetDrugStoreCommand(parsed.DrugStore), cancellationToken)
+            : parsed.DrugStoreId;
+
+        if (drugId == Guid.Empty || drugStoreId == Guid.Empty)
+        {
+            logger.LogWarning("Не удалось определить DrugId или DrugStoreId для цены — запись пропущена.");
+            return Unit.Value;
+        }
 
         var existing = await drugItemReadRepository.GetByDrugAndPharmacyAsync(drugId, drugStoreId, cancellationToken);
         if (existing != null)

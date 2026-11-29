@@ -4,17 +4,11 @@ using MediatR;
 
 namespace Application.UseCases.Queries.FavoriteDrugQueries;
 
-public class GetFavoriteDrugQueryableQueryHandler : IRequestHandler<GetFavoriteDrugQueryableQuery,IQueryable<FavoriteDrug>>
+public class GetFavoriteDrugQueryableQueryHandler(IFavoriteDrugReadRepository favoriteDrugReadRepository)
+    : IRequestHandler<GetFavoriteDrugQueryableQuery, IQueryable<FavoriteDrug>>
 {
-   private readonly IFavoriteDrugReadRepository _favoriteDrugReadRepository;
-
-    public GetFavoriteDrugQueryableQueryHandler(IFavoriteDrugReadRepository favoriteDrugReadRepository)
+    public async Task<IQueryable<FavoriteDrug>> Handle(GetFavoriteDrugQueryableQuery request, CancellationToken cancellationToken)
     {
-        _favoriteDrugReadRepository = favoriteDrugReadRepository;
+        return await favoriteDrugReadRepository.GetQueryableAsync(cancellationToken);
     }
-   public async Task<IQueryable<FavoriteDrug>> Handle(GetFavoriteDrugQueryableQuery request, CancellationToken cancellationToken)
-   {
-      var response = await _favoriteDrugReadRepository.GetQueryableAsync(request.QueryOptions, cancellationToken);
-      return response;
-   }
 }

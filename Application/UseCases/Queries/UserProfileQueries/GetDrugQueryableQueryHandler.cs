@@ -4,17 +4,11 @@ using MediatR;
 
 namespace Application.UseCases.Queries.UserProfileQueries;
 
-public class GetUserProfileQueryableQueryHandler : IRequestHandler<GetUserProfileQueryableQuery,IQueryable<UserProfile>>
+public class GetUserProfileQueryableQueryHandler(IUserProfileReadRepository userProfileReadRepository)
+    : IRequestHandler<GetUserProfileQueryableQuery, IQueryable<UserProfile>>
 {
-   private readonly IUserProfileReadRepository _userProfileReadRepository;
-
-    public GetUserProfileQueryableQueryHandler(IUserProfileReadRepository userProfileReadRepository)
+    public async Task<IQueryable<UserProfile>> Handle(GetUserProfileQueryableQuery request, CancellationToken cancellationToken)
     {
-        _userProfileReadRepository = userProfileReadRepository;
+        return await userProfileReadRepository.GetQueryableAsync(cancellationToken);
     }
-   public async Task<IQueryable<UserProfile>> Handle(GetUserProfileQueryableQuery request, CancellationToken cancellationToken)
-   {
-      var response = await _userProfileReadRepository.GetQueryableAsync(request.QueryOptions, cancellationToken);
-      return response;
-   }
 }

@@ -4,17 +4,11 @@ using MediatR;
 
 namespace Application.UseCases.Queries.CountryQueries;
 
-public class GetCountryQueryableQueryHandler : IRequestHandler<GetCountryQueryableQuery,IQueryable<Country>>
+public class GetCountryQueryableQueryHandler(ICountryReadRepository countryReadRepository)
+    : IRequestHandler<GetCountryQueryableQuery, IQueryable<Country>>
 {
-   private readonly ICountryReadRepository _countryReadRepository;
-
-    public GetCountryQueryableQueryHandler(ICountryReadRepository countryReadRepository)
+    public async Task<IQueryable<Country>> Handle(GetCountryQueryableQuery request, CancellationToken cancellationToken)
     {
-        _countryReadRepository = countryReadRepository;
+        return await countryReadRepository.GetQueryableAsync(cancellationToken);
     }
-   public async Task<IQueryable<Country>> Handle(GetCountryQueryableQuery request, CancellationToken cancellationToken)
-   {
-      var response = await _countryReadRepository.GetQueryableAsync(request.QueryOptions, cancellationToken);
-      return response;
-   }
 }

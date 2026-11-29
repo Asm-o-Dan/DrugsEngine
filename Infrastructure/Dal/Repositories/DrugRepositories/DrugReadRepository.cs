@@ -7,7 +7,7 @@ namespace Infrastructure.Dal.Repositories.DrugRepositories;
 
 public class DrugReadRepository(DrugsBotDbContext dbContext) : ReadRepository<Drug>(dbContext), IDrugReadRepository
 {
-    public async Task<Drug?> GetByNameAsync(string drugName, CancellationToken cancellationToken)
+    public async Task<Drug?> GetByNameAsync(string drugName, CancellationToken cancellationToken = default)
     {
         return await _dbContext.Drugs.AsNoTracking().FirstOrDefaultAsync(x => x.Name == drugName, cancellationToken);
     }

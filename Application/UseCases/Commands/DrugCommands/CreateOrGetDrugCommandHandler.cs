@@ -66,8 +66,8 @@ public class CreateOrGetDrugCommandHandler : IRequestHandler<CreateOrGetDrugComm
             drug.Country = null;
             
             await _drugWriteRepository.AddAsync(drug, cancellationToken);
-            
             await _unitOfWork.SaveChangesAsync(cancellationToken); // Гарантируем установку ID
+
             await transaction.CommitAsync(cancellationToken);
             // В Kafka препарат отправит DrugPublishWorker (PublishedAt = null): событие не теряется,
             // даже если брокер сейчас недоступен.

@@ -22,6 +22,9 @@ public class DrugItemConfiguration:IEntityTypeConfiguration<DrugItem>
         // Одна цена препарата в одной аптеке.
         builder.HasIndex(d => new { d.DrugId, d.DrugStoreId }).IsUnique();
 
+        builder.HasIndex(di => new { di.DrugId, di.DrugStoreId })
+            .IsUnique();
+
         builder.HasOne(d => d.Drug)
             .WithMany(d => d.DrugItems)
             .HasForeignKey(di => di.DrugId);

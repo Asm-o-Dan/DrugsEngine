@@ -19,15 +19,18 @@ services:
     build:
       context: .
       dockerfile: ./Infrastructure/Dockerfile
+    # HEALTHCHECK не задаём: в образе aspnet нет curl/wget. Проверка — GET /health/ready снаружи.
     depends_on:
       db:
         condition: service_healthy
     environment:
       ConnectionStrings__Default: Host=db;Database=drugsengine;Username=postgres;Password=${POSTGRES_PASSWORD:-postgres}
-      Kafka__BootstrapServers: kafka:9092
+      Kafka__BootstrapServers: ${KAFKA_BROKER:-kafka:9092}
+      Kafka__Topic: ${KAFKA_TOPIC:-drugs}
       SemanticSearch__BaseUrl: http://embedding_service:8000/
       Geocoding__Enabled: ${GEOCODING_ENABLED:-false}
       Geocoding__UserAgent: ${GEOCODING_USER_AGENT:-}
+      OpenTelemetry__OtlpEndpoint: ${OTLP_ENDPOINT:-}
     ports:
       - "5080:8080"
     networks:
