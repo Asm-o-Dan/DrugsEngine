@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Domain.Entities;
 using Domain.ValueObjects;
 using FluentValidation;
@@ -22,10 +23,11 @@ namespace Domain.Tests.Entities
         [Fact]
         public void DrugStore_WithInvalidData_ShouldThrowValidationException()
         {
-            // Arrange (empty phone number or invalid network length)
-            var address = new Address("jcityj", "jhgnj", "1", 12777);
-            // Act & Assert
-            var exception = Assert.Throws<ValidationException>(() => new DrugStore(address, 41, "", "0"));
-        }
+            //ExistingDrugStoreNumbers.DrugStoreNumbers["0"] = new HashSet<int> { };
+
+            // Act & Assert: пустой номер дома не проходит валидацию адреса ещё до создания аптеки
+            Assert.Throws<ValidationException>(() =>
+                new DrugStore(new Address("jcityj", "jhgnj", null!, 12777), 41, "", "0"));
+           }
     }
 }

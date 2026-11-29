@@ -1,217 +1,171 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Application.Interfaces;
 using Confluent.Kafka;
 using Domain.Entities;
+using Infrastructure.Configuration;
 using Infrastructure.Telemetry;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Infrastructure.Kafka;
 
-public class KafkaProducer : IKafkaProducer, IDisposable
+/// <summary>
+/// Отправляет препараты в Kafka для векторизации (DrugsEnginePythonService). Один продюсер на приложение.
+/// Возвращает только те Id, доставку которых подтвердил брокер (Acks.All) — остальные будут отправлены повторно.
+/// Контекст трассировки (W3C traceparent/tracestate) передаётся в заголовках сообщения.
+/// </summary>
+public sealed class KafkaProducer : IKafkaProducer, IDisposable
 {
+    private const string DefaultTopic = "drugs";
+    private const string DefaultBootstrapServers = "kafka:9092";
+
     private readonly ILogger<KafkaProducer> _logger;
-    private readonly IProducer<Null, string> _producer;
-    private readonly bool _disposeProducer;
-    private readonly string _topic;
-    private readonly string _bootstrapServers;
+    private readonly Lazy<IProducer<string, string>> _producer;
+    private readonly bool _ownsProducer;
     private int _disposedState;
 
-    public string Topic => _topic;
-    public string BootstrapServers => _bootstrapServers;
+    public string Topic { get; }
+    public string BootstrapServers { get; }
     public bool IsDisposed => Volatile.Read(ref _disposedState) != 0;
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    /// <param name="producer">Готовый продюсер (для тестов); его жизненным циклом управляет вызывающая сторона.</param>
+    public KafkaProducer(IOptions<KafkaOptions> options, ILogger<KafkaProducer> logger,
+        IProducer<string, string>? producer = null)
     {
-        ReferenceHandler = ReferenceHandler.IgnoreCycles,
-        MaxDepth = 16
-    };
-
-    public KafkaProducer(
-        IConfiguration? configuration,
-        ILogger<KafkaProducer> logger,
-        IProducer<Null, string>? producer = null)
-    {
+        ArgumentNullException.ThrowIfNull(options);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
-        var bootstrapServers = configuration?["Kafka:BootstrapServers"];
-        if (string.IsNullOrWhiteSpace(bootstrapServers))
-        {
-            bootstrapServers = configuration?["Kafka:Broker"];
-        }
-        if (string.IsNullOrWhiteSpace(bootstrapServers))
-        {
-            bootstrapServers = configuration?["Kafka__BootstrapServers"];
-        }
-        if (string.IsNullOrWhiteSpace(bootstrapServers))
-        {
-            bootstrapServers = configuration?["Kafka__Broker"];
-        }
-        if (string.IsNullOrWhiteSpace(bootstrapServers))
-        {
-            bootstrapServers = configuration?["KAFKA_BROKER"];
-        }
-        if (string.IsNullOrWhiteSpace(bootstrapServers))
-        {
-            bootstrapServers = configuration?["KAFKA_BOOTSTRAP_SERVERS"];
-        }
-        if (string.IsNullOrWhiteSpace(bootstrapServers))
-        {
-            bootstrapServers = Environment.GetEnvironmentVariable("Kafka__BootstrapServers");
-        }
-        if (string.IsNullOrWhiteSpace(bootstrapServers))
-        {
-            bootstrapServers = Environment.GetEnvironmentVariable("Kafka__Broker");
-        }
-        if (string.IsNullOrWhiteSpace(bootstrapServers))
-        {
-            bootstrapServers = Environment.GetEnvironmentVariable("KAFKA_BROKER");
-        }
-        if (string.IsNullOrWhiteSpace(bootstrapServers))
-        {
-            bootstrapServers = Environment.GetEnvironmentVariable("KAFKA_BOOTSTRAP_SERVERS");
-        }
-        if (string.IsNullOrWhiteSpace(bootstrapServers))
-        {
-            bootstrapServers = "kafka:9092";
-        }
-        _bootstrapServers = bootstrapServers.Trim();
-
-        var topic = configuration?["Kafka:Topic"];
-        if (string.IsNullOrWhiteSpace(topic))
-        {
-            topic = configuration?["Kafka__Topic"];
-        }
-        if (string.IsNullOrWhiteSpace(topic))
-        {
-            topic = configuration?["KAFKA_TOPIC"];
-        }
-        if (string.IsNullOrWhiteSpace(topic))
-        {
-            topic = Environment.GetEnvironmentVariable("Kafka__Topic");
-        }
-        if (string.IsNullOrWhiteSpace(topic))
-        {
-            topic = Environment.GetEnvironmentVariable("KAFKA_TOPIC");
-        }
-        _topic = string.IsNullOrWhiteSpace(topic) ? "drugs" : topic.Trim();
+        var settings = options.Value;
+        Topic = string.IsNullOrWhiteSpace(settings.Topic) ? DefaultTopic : settings.Topic.Trim();
+        BootstrapServers = string.IsNullOrWhiteSpace(settings.BootstrapServers)
+            ? DefaultBootstrapServers
+            : settings.BootstrapServers.Trim();
 
         if (producer != null)
         {
-            _producer = producer;
-            _disposeProducer = false;
+            _producer = new Lazy<IProducer<string, string>>(producer);
+            _ownsProducer = false;
         }
         else
         {
-            var config = new ProducerConfig
-            {
-                BootstrapServers = _bootstrapServers,
-                SecurityProtocol = SecurityProtocol.Plaintext,
-                MessageTimeoutMs = 10000,
-                Acks = Acks.All,
-                EnableIdempotence = true,
-                LingerMs = 5
-            };
-
-            _producer = new ProducerBuilder<Null, string>(config)
-                .SetErrorHandler((_, e) =>
-                {
-                    DrugsEngineTelemetry.KafkaProduceErrorsCounter.Add(1);
-                    _logger.LogError("Kafka error: {Reason} (Fatal={IsFatal})", e.Reason, e.IsFatal);
-                })
-                .Build();
-            _disposeProducer = true;
+            // Создаём лениво: приложение стартует, даже если брокер недоступен или Kafka отключена.
+            _producer = new Lazy<IProducer<string, string>>(() =>
+                new ProducerBuilder<string, string>(new ProducerConfig
+                    {
+                        BootstrapServers = BootstrapServers,
+                        Acks = Acks.All,
+                        EnableIdempotence = true,
+                        MessageTimeoutMs = 15_000,
+                    })
+                    .SetErrorHandler((_, e) =>
+                    {
+                        DrugsEngineTelemetry.KafkaProduceErrorsCounter.Add(1);
+                        _logger.LogWarning("Kafka: {Reason} (Fatal={IsFatal})", e.Reason, e.IsFatal);
+                    })
+                    .Build());
+            _ownsProducer = true;
         }
     }
 
-    public KafkaProducer(ILogger<KafkaProducer> logger, IProducer<Null, string>? producer = null)
-        : this(null, logger, producer)
+    public async Task<IReadOnlyCollection<Guid>> PublishAsync(IReadOnlyCollection<Drug> drugs, CancellationToken ct)
     {
-    }
-
-    public void ProduceDrug(Drug drug)
-    {
+        ArgumentNullException.ThrowIfNull(drugs);
+        if (drugs.Count == 0) return [];
         if (IsDisposed)
         {
-            _logger.LogWarning("ProduceDrug called on disposed KafkaProducer");
-            return;
+            _logger.LogWarning("PublishAsync вызван у освобождённого KafkaProducer — сообщения не отправлены");
+            return [];
         }
 
-        if (drug == null)
-        {
-            _logger.LogWarning("ProduceDrug called with null drug entity");
-            return;
-        }
-
-        using var activity = DrugsEngineTelemetry.KafkaActivitySource.StartActivity("Kafka.ProduceDrug", ActivityKind.Producer);
+        using var activity = DrugsEngineTelemetry.KafkaActivitySource.StartActivity("Kafka.PublishDrugs", ActivityKind.Producer);
         activity?.SetTag("messaging.system", "kafka");
-        activity?.SetTag("messaging.destination.name", _topic);
-        activity?.SetTag("drug.name", drug.Name);
+        activity?.SetTag("messaging.destination.name", Topic);
+        activity?.SetTag("messaging.batch.message_count", drugs.Count);
 
-        try
+        var delivered = new ConcurrentBag<Guid>();
+        var producer = _producer.Value;
+
+        foreach (var drug in drugs)
         {
-            var headers = new Headers();
-            if (activity != null && activity.Id != null)
+            var id = drug.Id;
+            try
             {
-                headers.Add("traceparent", Encoding.UTF8.GetBytes(activity.Id));
-                if (!string.IsNullOrEmpty(activity.TraceStateString))
+                // Формат согласован с DrugsEnginePythonService (Drug.from_json): PascalCase, Id обязателен.
+                var payload = JsonSerializer.Serialize(new DrugMessage(
+                    drug.Id, drug.Name, drug.Manufacturer, drug.CountryCodeId, drug.Form, drug.ActiveIngredient));
+                var message = new Message<string, string>
                 {
-                    headers.Add("tracestate", Encoding.UTF8.GetBytes(activity.TraceStateString));
-                }
+                    Key = id.ToString(),
+                    Value = payload,
+                    Headers = TraceHeaders(activity),
+                };
+
+                producer.Produce(Topic, message, report =>
+                {
+                    if (report.Error.IsError)
+                    {
+                        DrugsEngineTelemetry.KafkaProduceErrorsCounter.Add(1);
+                        _logger.LogWarning("Kafka не доставила препарат {DrugId}: {Reason}", id, report.Error.Reason);
+                    }
+                    else
+                    {
+                        DrugsEngineTelemetry.KafkaProducedCounter.Add(1);
+                        delivered.Add(id);
+                    }
+                });
             }
-
-            var message = new Message<Null, string>
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                Value = JsonSerializer.Serialize(drug, JsonOptions),
-                Headers = headers
-            };
-
-            _producer.Produce(_topic, message, deliveryReport =>
-            {
-                if (deliveryReport.Error.IsError)
-                {
-                    DrugsEngineTelemetry.KafkaProduceErrorsCounter.Add(1);
-                    _logger.LogError("Kafka delivery failed for drug {DrugName}: {Reason}", drug.Name, deliveryReport.Error.Reason);
-                }
-                else
-                {
-                    DrugsEngineTelemetry.KafkaProducedCounter.Add(1);
-                    _logger.LogDebug("Kafka message delivered for drug {DrugName} to partition {Partition} at offset {Offset}",
-                        drug.Name, deliveryReport.Partition.Value, deliveryReport.Offset.Value);
-                }
-            });
+                // Например, переполнена локальная очередь продюсера: препарат останется неопубликованным
+                // и будет отправлен на следующем проходе.
+                DrugsEngineTelemetry.KafkaProduceErrorsCounter.Add(1);
+                _logger.LogError(ex, "Не удалось поставить в очередь Kafka препарат {DrugId}", id);
+            }
         }
-        catch (Exception ex)
+
+        // Flush блокирующий — ждём подтверждений вне потока запросов.
+        await Task.Run(() => producer.Flush(TimeSpan.FromSeconds(20)), ct);
+
+        var result = delivered.Distinct().ToList();
+        if (result.Count < drugs.Count)
         {
-            DrugsEngineTelemetry.KafkaProduceErrorsCounter.Add(1);
-            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
-            _logger.LogError(ex, "Failed to produce Kafka message for drug {DrugName}", drug.Name);
+            activity?.SetStatus(ActivityStatusCode.Error, "not all messages delivered");
+            _logger.LogWarning("Kafka подтвердила {Delivered} из {Total} сообщений — остальные будут отправлены повторно",
+                result.Count, drugs.Count);
         }
+        return result;
+    }
+
+    private static Headers TraceHeaders(Activity? activity)
+    {
+        var headers = new Headers();
+        if (activity?.Id is { } traceParent)
+        {
+            headers.Add("traceparent", Encoding.UTF8.GetBytes(traceParent));
+            if (!string.IsNullOrEmpty(activity.TraceStateString))
+                headers.Add("tracestate", Encoding.UTF8.GetBytes(activity.TraceStateString));
+        }
+        return headers;
     }
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposedState, 1) != 0)
-        {
-            return;
-        }
+        if (Interlocked.Exchange(ref _disposedState, 1) != 0) return;
+        if (!_ownsProducer || !_producer.IsValueCreated) return;
 
-        if (_disposeProducer)
+        try
         {
-            try
-            {
-                _producer.Flush(TimeSpan.FromSeconds(5));
-                _producer.Dispose();
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error disposing Kafka producer");
-            }
+            _producer.Value.Flush(TimeSpan.FromSeconds(10));
+            _producer.Value.Dispose();
         }
-
-        GC.SuppressFinalize(this);
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Ошибка при освобождении Kafka-продюсера");
+        }
     }
+
+    private sealed record DrugMessage(
+        Guid Id, string Name, string Manufacturer, string? CountryCodeId, string? Form, string? ActiveIngredient);
 }

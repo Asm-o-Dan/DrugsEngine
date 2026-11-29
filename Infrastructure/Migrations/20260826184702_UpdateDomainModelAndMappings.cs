@@ -23,9 +23,8 @@ namespace Infrastructure.Migrations
                 name: "PK_FavoriteDrug",
                 table: "FavoriteDrug");
 
-            migrationBuilder.DropIndex(
-                name: "IX_DrugItem_DrugId",
-                table: "DrugItem");
+            // Идемпотентно: эту же операцию выполняет миграция из параллельной ветки (main / CatalogApiSupport).
+            migrationBuilder.Sql("DROP INDEX IF EXISTS \"IX_DrugItem_DrugId\";");
 
             migrationBuilder.RenameColumn(
                 name: "Email_Value",
@@ -66,17 +65,13 @@ namespace Infrastructure.Migrations
                 columns: new[] { "ProfileId", "DrugId", "DrugStoreId" },
                 unique: true);
 
-            migrationBuilder.CreateIndex(
-                name: "IX_DrugStore_DrugNetwork_Number",
-                table: "DrugStore",
-                columns: new[] { "DrugNetwork", "Number" },
-                unique: true);
+            // Идемпотентно: эту же операцию выполняет миграция из параллельной ветки (main / CatalogApiSupport).
+            migrationBuilder.Sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_DrugStore_DrugNetwork_Number\" ON \"DrugStore\" (\"DrugNetwork\", \"Number\");");
 
-            migrationBuilder.CreateIndex(
-                name: "IX_DrugItem_DrugId_DrugStoreId",
-                table: "DrugItem",
-                columns: new[] { "DrugId", "DrugStoreId" },
-                unique: true);
+            // Идемпотентно: эту же операцию выполняет миграция из параллельной ветки (main / CatalogApiSupport).
+            migrationBuilder.Sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_DrugItem_DrugId_DrugStoreId\" ON \"DrugItem\" (\"DrugId\", \"DrugStoreId\");");
 
             migrationBuilder.CreateIndex(
                 name: "IX_Drug_Name",

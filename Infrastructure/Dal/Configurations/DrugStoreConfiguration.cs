@@ -22,6 +22,13 @@ public class DrugStoreConfiguration: IEntityTypeConfiguration<DrugStore>
             a.Property(ad => ad.House).IsRequired().HasMaxLength(50);
         });
         builder.Property(ds => ds.DrugNetwork).IsRequired().HasMaxLength(100);
+        builder.HasIndex(ds => new { ds.DrugNetwork, ds.Number }).IsUnique();
+        builder.Property(ds => ds.ExternalKey).HasMaxLength(20);
+        builder.Property(ds => ds.Hours).HasMaxLength(120);
+        // Аптека сети однозначно определяется ключом источника (телефоном).
+        builder.HasIndex(ds => new { ds.DrugNetwork, ds.ExternalKey })
+            .IsUnique()
+            .HasFilter("\"ExternalKey\" IS NOT NULL");
 
         builder.HasIndex(ds => new { ds.DrugNetwork, ds.Number })
             .IsUnique();

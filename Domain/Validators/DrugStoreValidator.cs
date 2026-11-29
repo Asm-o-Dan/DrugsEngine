@@ -12,8 +12,10 @@ public class DrugStoreValidator : AbstractValidator<DrugStore>
             .NotEmpty().WithMessage(ValidationMessage.NotEmpty)
             .Length(2, 100).WithMessage(ValidationMessage.WrongLength);
 
+        // 0 — номер ещё не назначен: у источника номеров нет, постоянный номер назначает
+        // CreateOrGetDrugStoreCommandHandler (AssignNumber) перед сохранением. Уникальность — индекс (DrugNetwork, Number).
         RuleFor(ds => ds.Number)
-            .GreaterThan(0).WithMessage(ValidationMessage.IntMustBeGreaterThanZero);
+            .GreaterThanOrEqualTo(0).WithMessage(ValidationMessage.IntMustBeGreaterThanZero);
 
         RuleFor(ds => ds.PhoneNumber)
             .NotNull().WithMessage(ValidationMessage.NotNull)

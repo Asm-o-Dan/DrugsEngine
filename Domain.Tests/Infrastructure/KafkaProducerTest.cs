@@ -1,13 +1,21 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
 using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using Application.Interfaces;
 using Confluent.Kafka;
 using Domain.Entities;
+using Infrastructure.Configuration;
 using Infrastructure.Kafka;
+using Infrastructure.Telemetry;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Moq;
 using Xunit;
 
@@ -16,398 +24,240 @@ namespace Domain.Tests.Infrastructure;
 public class KafkaProducerTest
 {
     private readonly Mock<ILogger<KafkaProducer>> _loggerMock = new();
-    private readonly Mock<IProducer<Null, string>> _mockProducer = new();
+    private readonly Mock<IProducer<string, string>> _mockProducer = new();
 
-    [Fact]
-    public void KafkaProducer_WithNullConfiguration_DefaultsToDrugsTopic()
+    private static IOptions<KafkaOptions> Options(string? topic = null, string? bootstrapServers = null)
     {
-        // Arrange & Act
-        var producer = new KafkaProducer(null, _loggerMock.Object, _mockProducer.Object);
-
-        // Assert
-        Assert.Equal("drugs", producer.Topic);
+        var options = new KafkaOptions();
+        if (topic != null) options.Topic = topic;
+        if (bootstrapServers != null) options.BootstrapServers = bootstrapServers;
+        return Microsoft.Extensions.Options.Options.Create(options);
     }
 
-    [Fact]
-    public void KafkaProducer_WithEmptyConfiguration_DefaultsToDrugsTopic()
+    private KafkaProducer CreateProducer(string? topic = null) =>
+        new(Options(topic), _loggerMock.Object, _mockProducer.Object);
+
+    private static Drug NewDrug(string name = "Paracetamol 500mg") =>
+        new(name, "PharmaCorp", "MD", new Country("Moldova", "MD"));
+
+    /// <summary>Мок-продюсер сразу «подтверждает» доставку; failIds — сообщения, которые брокер отклонит.</summary>
+    private List<(string Topic, Message<string, string> Message)> CaptureProduce(ISet<string>? failIds = null)
     {
-        // Arrange
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>())
-            .Build();
-
-        // Act
-        var producer = new KafkaProducer(configuration, _loggerMock.Object, _mockProducer.Object);
-
-        // Assert
-        Assert.Equal("drugs", producer.Topic);
-    }
-
-    [Fact]
-    public void KafkaProducer_WithCustomConfiguration_UsesConfiguredTopic()
-    {
-        // Arrange
-        var inMemorySettings = new Dictionary<string, string?>
-        {
-            {"Kafka:Topic", "custom-pharma-topic"},
-            {"Kafka:BootstrapServers", "localhost:9093"}
-        };
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(inMemorySettings)
-            .Build();
-
-        // Act
-        var producer = new KafkaProducer(configuration, _loggerMock.Object, _mockProducer.Object);
-
-        // Assert
-        Assert.Equal("custom-pharma-topic", producer.Topic);
-    }
-
-    [Fact]
-    public void KafkaProducer_LegacyConstructor_DefaultsToDrugsTopic()
-    {
-        // Arrange & Act
-        var producer = new KafkaProducer(_loggerMock.Object, _mockProducer.Object);
-
-        // Assert
-        Assert.Equal("drugs", producer.Topic);
+        var captured = new List<(string, Message<string, string>)>();
+        _mockProducer
+            .Setup(p => p.Produce(It.IsAny<string>(), It.IsAny<Message<string, string>>(),
+                It.IsAny<Action<DeliveryReport<string, string>>>()))
+            .Callback<string, Message<string, string>, Action<DeliveryReport<string, string>>>((topic, msg, handler) =>
+            {
+                captured.Add((topic, msg));
+                var failed = failIds?.Contains(msg.Key) == true;
+                handler(new DeliveryReport<string, string>
+                {
+                    Message = msg,
+                    Error = failed ? new Error(ErrorCode.Local_MsgTimedOut) : new Error(ErrorCode.NoError),
+                });
+            });
+        return captured;
     }
 
     [Fact]
     public void KafkaProducer_NullLogger_ThrowsArgumentNullException()
     {
-        // Act & Assert
-        Assert.Throws<ArgumentNullException>(() => new KafkaProducer(null!, _mockProducer.Object));
+        Assert.Throws<ArgumentNullException>(() => new KafkaProducer(Options(), null!, _mockProducer.Object));
     }
 
     [Fact]
-    public void ProduceDrug_PublishesToConfiguredTopic_WithCorrectMessageAndTraceHeaders()
+    public void KafkaProducer_NullOptions_ThrowsArgumentNullException()
     {
-        // Arrange
-        var inMemorySettings = new Dictionary<string, string?>
-        {
-            {"Kafka:Topic", "event-stream-topic"},
-            {"Kafka:BootstrapServers", "localhost:9093"}
-        };
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(inMemorySettings)
-            .Build();
-
-        string capturedTopic = string.Empty;
-        Message<Null, string>? capturedMessage = null;
-
-        _mockProducer
-            .Setup(p => p.Produce(
-                It.IsAny<string>(),
-                It.IsAny<Message<Null, string>>(),
-                It.IsAny<Action<DeliveryReport<Null, string>>>()))
-            .Callback<string, Message<Null, string>, Action<DeliveryReport<Null, string>>>(
-                (topic, msg, _) =>
-                {
-                    capturedTopic = topic;
-                    capturedMessage = msg;
-                });
-
-        var producer = new KafkaProducer(configuration, _loggerMock.Object, _mockProducer.Object);
-        var country = new Country("Moldova", "MD");
-        var drug = new Drug("Paracetamol 500mg", "PharmaCorp", "MD", country);
-
-        // Act
-        producer.ProduceDrug(drug);
-
-        // Assert
-        Assert.Equal("event-stream-topic", capturedTopic);
-        Assert.NotNull(capturedMessage);
-        Assert.Contains("Paracetamol 500mg", capturedMessage.Value);
-        Assert.NotNull(capturedMessage.Headers);
+        Assert.Throws<ArgumentNullException>(() => new KafkaProducer(null!, _loggerMock.Object, _mockProducer.Object));
     }
 
     [Fact]
-    public void KafkaProducer_WithWhitespaceConfiguration_DefaultsToDrugsTopic()
+    public void KafkaProducer_DefaultOptions_UseDrugsTopicAndKafka9092()
     {
-        // Arrange
-        var inMemorySettings = new Dictionary<string, string?>
-        {
-            {"Kafka:Topic", "   "},
-            {"Kafka:BootstrapServers", "   "}
-        };
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(inMemorySettings)
-            .Build();
+        var producer = CreateProducer();
 
-        // Act
-        var producer = new KafkaProducer(configuration, _loggerMock.Object, _mockProducer.Object);
-
-        // Assert
         Assert.Equal("drugs", producer.Topic);
-    }
-
-    [Fact]
-    public void ProduceDrug_WhenProducerThrowsException_HandlesGracefullyWithoutCrashing()
-    {
-        // Arrange
-        _mockProducer
-            .Setup(p => p.Produce(
-                It.IsAny<string>(),
-                It.IsAny<Message<Null, string>>(),
-                It.IsAny<Action<DeliveryReport<Null, string>>>()))
-            .Throws(new KafkaException(new Error(ErrorCode.BrokerNotAvailable, "Broker offline")));
-
-        var producer = new KafkaProducer(null, _loggerMock.Object, _mockProducer.Object);
-        var country = new Country("Moldova", "MD");
-        var drug = new Drug("Ibuprofen", "Pharma", "MD", country);
-
-        // Act & Assert
-        var exception = Record.Exception(() => producer.ProduceDrug(drug));
-        Assert.Null(exception);
-    }
-
-    [Fact]
-    public void Dispose_ExternalProducer_DoesNotThrow()
-    {
-        // Arrange
-        var producer = new KafkaProducer(null, _loggerMock.Object, _mockProducer.Object);
-
-        // Act & Assert
-        var exception = Record.Exception(() => producer.Dispose());
-        Assert.Null(exception);
-    }
-
-    [Fact]
-    public void KafkaProducer_DefaultBootstrapServers_IsKafka9092()
-    {
-        // Arrange & Act
-        var producer = new KafkaProducer(null, _loggerMock.Object, _mockProducer.Object);
-
-        // Assert
         Assert.Equal("kafka:9092", producer.BootstrapServers);
     }
 
     [Fact]
-    public void KafkaProducer_WithCustomBootstrapServers_ResolvesCorrectly()
+    public void KafkaProducer_WhitespaceOptions_FallBackToDefaults()
     {
-        // Arrange
-        var inMemorySettings = new Dictionary<string, string?>
-        {
-            {"Kafka:BootstrapServers", "192.168.1.100:9092"}
-        };
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(inMemorySettings)
-            .Build();
+        var producer = new KafkaProducer(Options("   ", "   "), _loggerMock.Object, _mockProducer.Object);
 
-        // Act
-        var producer = new KafkaProducer(configuration, _loggerMock.Object, _mockProducer.Object);
-
-        // Assert
-        Assert.Equal("192.168.1.100:9092", producer.BootstrapServers);
-    }
-
-    [Fact]
-    public void KafkaProducer_FallbackToKafkaBrokerKey_WhenBootstrapServersMissing()
-    {
-        // Arrange
-        var inMemorySettings = new Dictionary<string, string?>
-        {
-            {"Kafka:Broker", "broker-host:9092"},
-            {"KAFKA_TOPIC", "env-topic"}
-        };
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(inMemorySettings)
-            .Build();
-
-        // Act
-        var producer = new KafkaProducer(configuration, _loggerMock.Object, _mockProducer.Object);
-
-        // Assert
-        Assert.Equal("broker-host:9092", producer.BootstrapServers);
-        Assert.Equal("env-topic", producer.Topic);
-    }
-
-    [Fact]
-    public void ProduceDrug_WithNullDrug_DoesNotThrowException()
-    {
-        // Arrange
-        var producer = new KafkaProducer(null, _loggerMock.Object, _mockProducer.Object);
-
-        // Act & Assert
-        var exception = Record.Exception(() => producer.ProduceDrug(null!));
-        Assert.Null(exception);
-    }
-
-    [Fact]
-    public void Dispose_CalledMultipleTimes_IsIdempotent()
-    {
-        // Arrange
-        var producer = new KafkaProducer(null, _loggerMock.Object, _mockProducer.Object);
-
-        // Act & Assert
-        var exception = Record.Exception(() =>
-        {
-            producer.Dispose();
-            producer.Dispose();
-        });
-        Assert.Null(exception);
-    }
-
-    [Fact]
-    public void DependencyInjection_ResolvesKafkaProducer_AsSingleton()
-    {
-        // Arrange
-        var services = new ServiceCollection();
-        var inMemorySettings = new Dictionary<string, string?>
-        {
-            {"Kafka:Topic", "di-resolved-topic"},
-            {"Kafka:BootstrapServers", "localhost:9093"}
-        };
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(inMemorySettings)
-            .Build();
-
-        services.AddSingleton<IConfiguration>(configuration);
-        services.AddLogging();
-        services.AddSingleton<IProducer<Null, string>>(_mockProducer.Object);
-        services.AddSingleton<IKafkaProducer, KafkaProducer>();
-
-        var serviceProvider = services.BuildServiceProvider();
-
-        // Act
-        var instance1 = serviceProvider.GetRequiredService<IKafkaProducer>();
-        var instance2 = serviceProvider.GetRequiredService<IKafkaProducer>();
-
-        // Assert
-        Assert.NotNull(instance1);
-        Assert.Same(instance1, instance2);
-        var concreteProducer = Assert.IsType<KafkaProducer>(instance1);
-        Assert.Equal("di-resolved-topic", concreteProducer.Topic);
-        Assert.Equal("localhost:9093", concreteProducer.BootstrapServers);
+        Assert.Equal("drugs", producer.Topic);
+        Assert.Equal("kafka:9092", producer.BootstrapServers);
     }
 
     [Fact]
     public void KafkaProducer_TrimsWhitespaceFromConfiguredTopicAndBootstrapServers()
     {
-        // Arrange
-        var inMemorySettings = new Dictionary<string, string?>
-        {
-            {"Kafka:Topic", "   trimmed-topic   "},
-            {"Kafka:BootstrapServers", "   localhost:9094   "}
-        };
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(inMemorySettings)
-            .Build();
+        var producer = new KafkaProducer(Options("   trimmed-topic   ", "   localhost:9094   "),
+            _loggerMock.Object, _mockProducer.Object);
 
-        // Act
-        var producer = new KafkaProducer(configuration, _loggerMock.Object, _mockProducer.Object);
-
-        // Assert
         Assert.Equal("trimmed-topic", producer.Topic);
         Assert.Equal("localhost:9094", producer.BootstrapServers);
     }
 
     [Fact]
-    public void KafkaProducer_FallbackToKafkaBootstrapServersEnvKey()
+    public async Task PublishAsync_EmptyBatch_DoesNotProduce()
     {
-        // Arrange
-        var inMemorySettings = new Dictionary<string, string?>
-        {
-            {"KAFKA_BOOTSTRAP_SERVERS", "env-bootstrap:9092"}
-        };
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(inMemorySettings)
-            .Build();
+        var producer = CreateProducer();
 
-        // Act
-        var producer = new KafkaProducer(configuration, _loggerMock.Object, _mockProducer.Object);
+        var delivered = await producer.PublishAsync(Array.Empty<Drug>(), CancellationToken.None);
 
-        // Assert
-        Assert.Equal("env-bootstrap:9092", producer.BootstrapServers);
+        Assert.Empty(delivered);
+        _mockProducer.Verify(p => p.Produce(It.IsAny<string>(), It.IsAny<Message<string, string>>(),
+            It.IsAny<Action<DeliveryReport<string, string>>>()), Times.Never);
     }
 
     [Fact]
-    public void KafkaProducer_FallbackToKafkaBrokerEnvKey()
+    public async Task PublishAsync_SendsToConfiguredTopic_KeyedByDrugId_InPythonServiceFormat()
     {
-        // Arrange
-        var inMemorySettings = new Dictionary<string, string?>
-        {
-            {"KAFKA_BROKER", "env-broker:9092"}
-        };
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(inMemorySettings)
-            .Build();
+        var captured = CaptureProduce();
+        var producer = CreateProducer("event-stream-topic");
+        var drug = NewDrug();
 
-        // Act
-        var producer = new KafkaProducer(configuration, _loggerMock.Object, _mockProducer.Object);
+        var delivered = await producer.PublishAsync(new[] { drug }, CancellationToken.None);
 
-        // Assert
-        Assert.Equal("env-broker:9092", producer.BootstrapServers);
+        var (topic, message) = Assert.Single(captured);
+        Assert.Equal("event-stream-topic", topic);
+        Assert.Equal(drug.Id.ToString(), message.Key);
+        using var json = JsonDocument.Parse(message.Value);
+        Assert.Equal(drug.Id, json.RootElement.GetProperty("Id").GetGuid());
+        Assert.Equal("Paracetamol 500mg", json.RootElement.GetProperty("Name").GetString());
+        Assert.Equal("PharmaCorp", json.RootElement.GetProperty("Manufacturer").GetString());
+        Assert.Equal(new[] { drug.Id }, delivered);
     }
 
     [Fact]
-    public void ProduceDrug_WhenDisposed_DoesNotProduceMessage()
+    public async Task PublishAsync_WithActiveTracing_AddsTraceparentHeader()
     {
-        // Arrange
-        var producer = new KafkaProducer(null, _loggerMock.Object, _mockProducer.Object);
-        var country = new Country("Moldova", "MD");
-        var drug = new Drug("Aspirin", "Bayer", "MD", country);
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == DrugsEngineTelemetry.KafkaActivitySource.Name,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+        };
+        ActivitySource.AddActivityListener(listener);
+        var captured = CaptureProduce();
+        var producer = CreateProducer();
 
-        // Act
+        await producer.PublishAsync(new[] { NewDrug() }, CancellationToken.None);
+
+        var headers = Assert.Single(captured).Message.Headers;
+        Assert.True(headers.TryGetLastBytes("traceparent", out var traceParent));
+        // W3C: version-traceid-spanid-flags
+        Assert.Matches("^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$", Encoding.UTF8.GetString(traceParent));
+    }
+
+    [Fact]
+    public async Task PublishAsync_ReturnsOnlyDeliveredIds()
+    {
+        var ok = NewDrug("Ибупрофен 200мг");
+        var failed = NewDrug("Аспирин 500мг");
+        CaptureProduce(new HashSet<string> { failed.Id.ToString() });
+        var producer = CreateProducer();
+
+        var delivered = await producer.PublishAsync(new[] { ok, failed }, CancellationToken.None);
+
+        Assert.Equal(new[] { ok.Id }, delivered);
+    }
+
+    [Fact]
+    public async Task PublishAsync_WhenProduceThrows_ContinuesWithOtherDrugsWithoutCrashing()
+    {
+        var bad = NewDrug("Аспирин 500мг");
+        var good = NewDrug("Ибупрофен 200мг");
+        _mockProducer
+            .Setup(p => p.Produce(It.IsAny<string>(), It.IsAny<Message<string, string>>(),
+                It.IsAny<Action<DeliveryReport<string, string>>>()))
+            .Callback<string, Message<string, string>, Action<DeliveryReport<string, string>>>((_, msg, handler) =>
+            {
+                if (msg.Key == bad.Id.ToString())
+                    throw new ProduceException<string, string>(new Error(ErrorCode.Local_QueueFull),
+                        new DeliveryResult<string, string>());
+                handler(new DeliveryReport<string, string> { Message = msg, Error = new Error(ErrorCode.NoError) });
+            });
+        var producer = CreateProducer();
+
+        var delivered = await producer.PublishAsync(new[] { bad, good }, CancellationToken.None);
+
+        Assert.Equal(new[] { good.Id }, delivered);
+    }
+
+    [Fact]
+    public async Task PublishAsync_WhenDisposed_DoesNotProduce()
+    {
+        var producer = CreateProducer();
         producer.Dispose();
-        producer.ProduceDrug(drug);
 
-        // Assert
-        _mockProducer.Verify(
-            p => p.Produce(It.IsAny<string>(), It.IsAny<Message<Null, string>>(), It.IsAny<Action<DeliveryReport<Null, string>>>()),
-            Times.Never);
+        var delivered = await producer.PublishAsync(new[] { NewDrug() }, CancellationToken.None);
+
+        Assert.Empty(delivered);
+        _mockProducer.Verify(p => p.Produce(It.IsAny<string>(), It.IsAny<Message<string, string>>(),
+            It.IsAny<Action<DeliveryReport<string, string>>>()), Times.Never);
     }
 
     [Fact]
-    public void Dispose_ConcurrentInvocations_IsThreadSafe()
+    public void Dispose_ExternalProducer_IsNotDisposedByKafkaProducer()
     {
-        // Arrange
-        var producer = new KafkaProducer(null, _loggerMock.Object, _mockProducer.Object);
+        var producer = CreateProducer();
 
-        // Act & Assert
+        producer.Dispose();
+
+        _mockProducer.Verify(p => p.Dispose(), Times.Never);
+    }
+
+    [Fact]
+    public void Dispose_CalledMultipleTimes_IsIdempotent()
+    {
+        var producer = CreateProducer();
+
         var exception = Record.Exception(() =>
         {
-            System.Threading.Tasks.Parallel.For(0, 20, _ => producer.Dispose());
+            producer.Dispose();
+            producer.Dispose();
         });
+
         Assert.Null(exception);
         Assert.True(producer.IsDisposed);
     }
 
     [Fact]
-    public void KafkaProducer_ResolvesDoubleUnderscoreAliases()
+    public void Dispose_ConcurrentInvocations_IsThreadSafe()
     {
-        // Arrange
-        var inMemorySettings = new Dictionary<string, string?>
-        {
-            {"Kafka__BootstrapServers", "double-under-host:9092"},
-            {"Kafka__Topic", "double-under-topic"}
-        };
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(inMemorySettings)
-            .Build();
+        var producer = CreateProducer();
 
-        // Act
-        var producer = new KafkaProducer(configuration, _loggerMock.Object, _mockProducer.Object);
+        var exception = Record.Exception(() => Parallel.For(0, 20, _ => producer.Dispose()));
 
-        // Assert
-        Assert.Equal("double-under-host:9092", producer.BootstrapServers);
-        Assert.Equal("double-under-topic", producer.Topic);
+        Assert.Null(exception);
+        Assert.True(producer.IsDisposed);
     }
 
     [Fact]
-    public void KafkaProducer_IsDisposed_InitiallyFalse_ThenTrueAfterDispose()
+    public void DependencyInjection_ResolvesKafkaProducer_AsSingleton_FromConfiguration()
     {
-        // Arrange
-        var producer = new KafkaProducer(null, _loggerMock.Object, _mockProducer.Object);
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                { "Kafka:Topic", "di-resolved-topic" },
+                { "Kafka:BootstrapServers", "localhost:9093" },
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.Configure<KafkaOptions>(configuration.GetSection(KafkaOptions.Section));
+        services.AddSingleton(_mockProducer.Object);
+        services.AddSingleton<IKafkaProducer, KafkaProducer>();
+        using var provider = services.BuildServiceProvider();
 
-        // Assert before
-        Assert.False(producer.IsDisposed);
+        var first = provider.GetRequiredService<IKafkaProducer>();
+        var second = provider.GetRequiredService<IKafkaProducer>();
 
-        // Act
-        producer.Dispose();
-
-        // Assert after
-        Assert.True(producer.IsDisposed);
+        Assert.Same(first, second);
+        var concrete = Assert.IsType<KafkaProducer>(first);
+        Assert.Equal("di-resolved-topic", concrete.Topic);
+        Assert.Equal("localhost:9093", concrete.BootstrapServers);
     }
 }

@@ -13,10 +13,10 @@ public class ParsingManager
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<ParsingManager> _logger;
 
-    public ParsingManager(List<IPharmacyParser> parsers, IServiceScopeFactory scopeFactory,
+    public ParsingManager(IEnumerable<IPharmacyParser> parsers, IServiceScopeFactory scopeFactory,
         ILogger<ParsingManager> logger)
     {
-        _parsers = parsers ?? throw new ArgumentNullException(nameof(parsers));
+        _parsers = parsers?.ToList() ?? throw new ArgumentNullException(nameof(parsers));
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -84,15 +84,19 @@ public class ParsingManager
             _logger.LogInformation("Получено {Count} URL для парсинга от парсера {ParserName}", drugUrls.Count,
                 parser.GetType().Name);
 
+            var processed = 0;
             foreach (var url in drugUrls)
             {
+                if (++processed % 100 == 0)
+                    _logger.LogInformation("{ParserName}: обработано {Processed} из {Total} страниц",
+                        parser.GetType().Name, processed, drugUrls.Count);
                 if (cancellationToken.IsCancellationRequested)
                 {
                     _logger.LogWarning("Операция парсинга была отменена во время обработки URL.");
                     return;
                 }
 
-                _logger.LogInformation("Начинаем парсинг URL: {Url}", url);
+                _logger.LogDebug("Начинаем парсинг URL: {Url}", url);
 
                 try
                 {
@@ -100,12 +104,12 @@ public class ParsingManager
                     if (drugItems != null && drugItems.Any())
                     {
                         DrugsEngineTelemetry.DrugsParsedCounter.Add(drugItems.Count);
-                        _logger.LogInformation("Успешно получено {Count} DrugItems с URL: {Url}", drugItems.Count, url);
+                        _logger.LogDebug("Успешно получено {Count} DrugItems с URL: {Url}", drugItems.Count, url);
                         await UpdateDatabaseAsync(drugItems, cancellationToken);
                     }
                     else
                     {
-                        _logger.LogWarning("Не найдено данных для парсинга на URL: {Url}", url);
+                        _logger.LogDebug("Нет предложений на странице: {Url}", url);
                     }
                 }
                 catch (OperationCanceledException)
@@ -130,55 +134,38 @@ public class ParsingManager
     }
 
     /// <summary>
-    /// Обновляет или добавляет лекарства в базу данных.
+    /// Обновляет или добавляет цены в базе. Каждая строка — в своей области DI (свой DbContext):
+    /// ошибка одной строки не оставляет «грязный» контекст для остальных.
     /// </summary>
     private async Task UpdateDatabaseAsync(List<DrugItem> drugItems, CancellationToken cancellationToken)
     {
-        _logger.LogInformation("Начало обновления базы данных для {Count} DrugItems", drugItems.Count);
+        _logger.LogDebug("Начало обновления базы данных для {Count} DrugItems", drugItems.Count);
+        var failed = 0;
 
-        const int batchSize = 50;
-        for (int i = 0; i < drugItems.Count; i += batchSize)
+        foreach (var drugItem in drugItems)
         {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                _logger.LogWarning("Операция обновления базы данных была отменена.");
-                return;
-            }
-
-            var batch = drugItems.Skip(i).Take(batchSize).ToList();
-
-            using var scope = _scopeFactory.CreateScope();
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var scope = _scopeFactory.CreateAsyncScope();
             var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
-
-            foreach (var drugItem in batch)
+            try
             {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    _logger.LogWarning("Операция обновления базы данных была отменена.");
-                    return;
-                }
-
-                _logger.LogDebug("Обрабатываем DrugItem с названием: {DrugName}", drugItem.Drug?.Name);
-
-                try
-                {
-                    var drugItemCommand = new CreateOrUpdateDrugItemCommand(drugItem);
-                    await mediator.Send(drugItemCommand, cancellationToken);
-                    _logger.LogDebug("DrugItem успешно обработан");
-                }
-                catch (OperationCanceledException)
-                {
-                    _logger.LogWarning("Обновление базы данных было отменено.");
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    DrugsEngineTelemetry.ParsingErrorsCounter.Add(1);
-                    _logger.LogError(ex, "Ошибка при обработке DrugItem: {DrugName}", drugItem.Drug?.Name);
-                }
+                await mediator.Send(new CreateOrUpdateDrugItemCommand(drugItem), cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                DrugsEngineTelemetry.ParsingErrorsCounter.Add(1);
+                if (failed++ < 5)
+                    _logger.LogError(ex, "Ошибка при сохранении цены {DrugName}", drugItem.Drug?.Name);
             }
         }
 
-        _logger.LogInformation("База данных успешно обновлена для {Count} DrugItems", drugItems.Count);
+        if (failed > 0)
+            _logger.LogWarning("Обновление базы: {Ok} сохранено, {Failed} с ошибками", drugItems.Count - failed, failed);
+        else
+            _logger.LogDebug("Обновление базы: {Ok} сохранено", drugItems.Count);
     }
 }
