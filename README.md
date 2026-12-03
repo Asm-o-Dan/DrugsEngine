@@ -1,64 +1,80 @@
-# 💊 DrugsEngine (.NET Core Backend & Ingestion Engine)
+# 💊 DrugsEngine — каталог лекарств и цен в аптеках
 
 [![.NET 8.0](https://img.shields.io/badge/.NET-8.0-512BD4?style=flat&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 [![Clean Architecture](https://img.shields.io/badge/Architecture-Clean%20%2F%20CQRS-blue)](https://blog.cleancoder.com/uncle-bob/2012/08/13/the-clean-architecture.html)
-[![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL-336791?style=flat&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
-[![Kafka](https://img.shields.io/badge/Messaging-Apache%20Kafka-231F20?style=flat&logo=apachekafka&logoColor=white)](https://kafka.apache.org/)
-[![OData](https://img.shields.io/badge/API-OData%20%2F%20REST-orange)](https://odata.org)
+[![PostgreSQL](https://img.shields.io/badge/Database-PostgreSQL%20%2B%20pg__trgm-336791?style=flat&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Kafka](https://img.shields.io/badge/Messaging-Kafka%20outbox-231F20?style=flat&logo=apachekafka&logoColor=white)](https://kafka.apache.org/)
+[![OpenTelemetry](https://img.shields.io/badge/Observability-OpenTelemetry-425CC7?style=flat&logo=opentelemetry&logoColor=white)](https://opentelemetry.io/)
 
-Высоконагруженный бэкенд-сервис и движок агрегации данных о медикаментах и аптеках. Построен по принципам **Clean Architecture** с разделением ответственности через **CQRS**, поддержкой **OData**, стримингом событий через **Apache Kafka** и отказоустойчивым модулем парсинга.
+Бэкенд, который собирает цены на лекарства с сайтов аптечных сетей («Доктор», «Столетник»), сводит один и тот же товар
+из разных сетей в одну карточку и отдаёт веб-клиенту каталог: поиск с опечатками, цены по аптекам, аптеки на карте
+и аналоги по действующему веществу и по смыслу.
+
+Связанные репозитории: [DrugsEngine.Web](https://github.com/Asm-o-Dan/DrugsEngine.Web) (Next.js-клиент) и
+[DrugsEnginePythonService](https://github.com/Asm-o-Dan/DrugsEnginePythonService) (эмбеддинги и векторный поиск, Qdrant).
 
 ---
 
-## 🏛️ Архитектура системы
+## 🏛️ Архитектура
 
-Проект организован по многослойной структуре **Clean Architecture**:
+```mermaid
+flowchart LR
+    Sites[Сайты аптечных сетей] -->|ParsingWorker, раз в 6 ч| Parsers[Парсеры<br/>Доктор, Столетник]
+    Parsers -->|MediatR-команды,<br/>своя DI-область на строку| DB[(PostgreSQL<br/>pg_trgm)]
+    DB -->|DrugPublishWorker<br/>outbox по PublishedAt| Kafka[[Kafka]]
+    Kafka --> Py[DrugsEnginePythonService<br/>эмбеддинги → Qdrant]
+    Web[Веб-клиент] -->|/api/v1| API[ASP.NET Core API]
+    API --> DB
+    API -->|поиск по смыслу, аналоги| Py
+```
+
+Слои по **Clean Architecture**:
 
 ```
 DrugsEngine/
-├── Domain/                   # Доменные сущности, Value Objects, валидаторы FluentValidation
-│   ├── Entities/             # Drug, DrugStore, DrugItem, Country, UserProfile, FavoriteDrug
-│   ├── ValueObjects/         # Address, Primitives
-│   └── Validators/           # Доменная валидация бизнес-правил
-├── Application/              # Use Cases, CQRS команды и запросы, DTOs, маппинг
-│   ├── UseCases/
-│   │   ├── Commands/         # Create/Update/Delete команды
-│   │   └── Queries/          # Выборки данных
-│   ├── Interfaces/           # Контракты репозиториев, Unit of Work, Kafka, парсеров
-│   └── Mapping/              # AutoMapper профили
-└── Infrastructure/           # Внешние зависимости, БД, API контроллеры, Парсинг
-    ├── Dal/                  # DbContext, EF Core Configurations, Миграции, Репозитории
-    ├── Parsing/              # Парсеры аптечных сетей (DoctorParser, VivaFarmParser, BaseParser)
-    ├── Kafka/                # Продюсеры сообщений
-    └── API/                  # ASP.NET Core Web API & OData Controllers
+├── Domain/           # сущности (Drug, DrugStore, DrugItem, …), Value Objects, валидаторы FluentValidation
+├── Application/      # CQRS-команды и запросы (MediatR), контракты репозиториев, Unit of Work, каталог
+├── Infrastructure/
+│   ├── API/          # контроллеры v1 и OData, ProblemDetails, health checks
+│   ├── Dal/          # EF Core: DbContext, конфигурации, репозитории, запросы каталога, обслуживание
+│   ├── Parsing/      # парсеры сетей, фоновый ParsingWorker, сопоставление товаров (ProductKey)
+│   ├── Kafka/        # продюсер и фоновый публикатор (outbox)
+│   ├── SemanticSearch/, Geocoding/   # клиенты Python-сервиса и Nominatim
+│   ├── Telemetry/, Middleware/       # OpenTelemetry, correlation id
+│   └── Migrations/
+├── Domain.Tests/     # доменная модель, валидаторы, парсинг страниц, продюсер Kafka
+└── Api.Tests/        # интеграционные тесты API на настоящем PostgreSQL
 ```
 
 ---
 
 ## 🚀 Ключевые возможности
 
-1. **CQRS & Unit of Work**:
-   - Разделение репозиториев на Read/Write (`IDrugReadRepository` / `IDrugWriteRepository`).
-2. **OData Querying**:
-   - Гибкая фильтрация, сортировка и пагинация по каталогу лекарств и наличию в аптеках без написания бойлерплейт-эндпоинтов.
-3. **Data Ingestion & Scraping**:
-   - Модульный парсинг аптечных сетей с обработкой ошибок и нормализацией данных.
-4. **Event Streaming (Kafka)**:
-   - Публикация событий обновления цен и номенклатуры для downstream-микросервисов (векторизация и поиск).
-5. **Строгая доменная модель**:
-   - Инкапсулированные инварианты, Value Objects (`Address`), автовалидация через `FluentValidation`.
+- **Поиск, который терпит опечатки**: ILIKE + триграммное сходство (pg_trgm), фасеты по производителю и стране;
+  поиск по смыслу и аналоги — через векторный индекс Python-сервиса.
+- **Один товар — одна карточка**: разные сети пишут название по-разному; ключ сопоставления (`ProductKey`)
+  сводит их вместе, дубли объединяются без потери цен и избранного.
+- **Надёжная загрузка данных**: каждая строка прайса сохраняется в своей DI-области, поэтому ошибка одной строки
+  не портит остальные. Цена обновляет существующую запись, а не создаёт дубль.
+- **Transactional outbox в Kafka**: препарат отмечается опубликованным, только когда брокер подтвердил доставку;
+  если Kafka недоступна, ничего не теряется.
+- **Наблюдаемость**: трейсинг OpenTelemetry (контекст W3C `traceparent` передаётся и в сообщения Kafka),
+  метрики Prometheus, correlation id в логах, `/health/ready` с проверкой БД и Kafka.
+- **Миграции, проверенные на разных историях базы**: чистая база, база после `main` и база после ветки каталога
+  приходят к одинаковой схеме.
 
 ---
 
 ## 🛠️ Стек технологий
 
-- **Язык & Платформа**: C# 12, .NET 8
-- **ORM & БД**: Entity Framework Core 8, PostgreSQL, Npgsql
-- **API**: ASP.NET Core Web API, Microsoft.AspNetCore.OData
-- **Шина сообщений**: Apache Kafka (`Confluent.Kafka`)
-- **Парсинг HTML**: `HtmlAgilityPack`, `RestSharp`
-- **Логирование**: `Serilog` (консоль + ротация файлов)
-- **Тестирование**: xUnit, FluentAssertions
+- **Платформа**: C# 12, .NET 8, ASP.NET Core
+- **Данные**: PostgreSQL 16, EF Core 9 (Npgsql), pg_trgm
+- **Архитектура**: Clean Architecture, CQRS (MediatR), Unit of Work, FluentValidation
+- **Интеграции**: Apache Kafka (`Confluent.Kafka`), HTTP-клиенты Python-сервиса и Nominatim, OData (старый эндпоинт `api/Drug`)
+- **Парсинг**: `HtmlAgilityPack`, `RestSharp` (паузы между запросами, ограниченные повторы, без повторов на 4xx)
+- **Наблюдаемость**: OpenTelemetry (OTLP), Prometheus, Serilog
+- **Тестирование**: xUnit, Moq, `WebApplicationFactory` + PostgreSQL
+- **Инфраструктура**: Docker, Docker Compose
 
 ---
 
@@ -74,7 +90,8 @@ DrugsEngine/
 | GET | `/api/v1/drugs/{id}` | карточка: цены по аптекам, описание из векторного индекса |
 | GET | `/api/v1/drugs/{id}/analogs?limit` | похожие препараты (Python-сервис) |
 | GET | `/api/v1/pharmacies?network&city&q`, `/api/v1/pharmacies/{id}` | аптеки с координатами и ассортиментом |
-| GET | `/api/v1/stats`, `/health` | статистика каталога, проверка БД |
+| GET | `/api/v1/stats` | статистика каталога |
+| GET | `/health`, `/health/live`, `/health/ready`, `/metrics` | БД; живость процесса; БД и Kafka; метрики Prometheus |
 
 Точный поиск — ILIKE + триграммное сходство (pg_trgm, терпит опечатки). Поиск по смыслу и похожие препараты —
 HTTP API DrugsEnginePythonService; если он недоступен, эти эндпоинты отвечают 503, остальное работает.
@@ -94,6 +111,8 @@ HTTP API DrugsEnginePythonService; если он недоступен, эти э
 | `SemanticSearch__MinScore`, `RelativeWindow`, `MinSimilarity` | `0.8`, `0.01`, `0.95` | пороги векторного поиска, подобраны для multilingual-e5-small на реальном каталоге |
 | `Kafka__PublishAllOnStartup` | `false` | однократно переопубликовать весь каталог (например, после смены модели эмбеддингов) |
 | `Kafka__PublishInterval` | `00:00:30` | как часто публикатор отправляет новые/изменённые препараты |
+| `Kafka__Topic` | `drugs` | топик для препаратов |
+| `OpenTelemetry__OtlpEndpoint` | пусто (без экспорта) | адрес OTLP-коллектора для трейсов, например `http://otel-collector:4317` |
 | `Geocoding__Enabled`, `Geocoding__UserAgent` | `false`, пусто | координаты для аптек, у которых их нет на сайте (Nominatim, нужен User-Agent с контактом) |
 | `Catalog__OfferMaxAge` | `3.00:00:00` | цена, которую парсер не видел дольше, считается снятой с продажи |
 
