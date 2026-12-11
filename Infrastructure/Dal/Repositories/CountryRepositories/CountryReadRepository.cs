@@ -13,4 +13,14 @@ public class CountryReadRepository(DrugsBotDbContext dbContext)
     {
         return await _dbContext.Countries.AsNoTracking().FirstOrDefaultAsync(x => x.Code == countryCode, cancellationToken);
     }
+
+    public async Task<HashSet<string>> GetExistingCodesAsync(IReadOnlyCollection<string> codes, CancellationToken cancellationToken)
+    {
+        if (codes.Count == 0) return [];
+        var existing = await _dbContext.Countries.AsNoTracking()
+            .Where(x => codes.Contains(x.Code))
+            .Select(x => x.Code)
+            .ToListAsync(cancellationToken);
+        return existing.ToHashSet();
+    }
 }

@@ -25,4 +25,21 @@ public class DrugReadRepository(DrugsBotDbContext dbContext) : ReadRepository<Dr
             .OrderBy(x => x.Id)
             .FirstOrDefaultAsync(cancellationToken);
     }
+
+    public async Task<List<Drug>> GetTrackedByNamesAsync(IReadOnlyCollection<string> names, CancellationToken cancellationToken)
+    {
+        if (names.Count == 0) return [];
+        return await _dbContext.Drugs
+            .Where(x => names.Contains(x.Name))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<List<Drug>> GetTrackedByMatchKeysAsync(IReadOnlyCollection<string> matchKeys, CancellationToken cancellationToken)
+    {
+        if (matchKeys.Count == 0) return [];
+        return await _dbContext.Drugs
+            .Where(x => x.MatchKey != null && matchKeys.Contains(x.MatchKey))
+            .OrderBy(x => x.Id)
+            .ToListAsync(cancellationToken);
+    }
 }

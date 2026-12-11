@@ -9,6 +9,10 @@ namespace Infrastructure.Parsing;
 
 public class ParsingManager
 {
+    /// <summary>Сколько цен копить перед записью в базу одной транзакцией.</summary>
+    private const int BatchSize = 1000;
+
+
     private readonly List<IPharmacyParser> _parsers;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<ParsingManager> _logger;
@@ -85,6 +89,7 @@ public class ParsingManager
                 parser.GetType().Name);
 
             var processed = 0;
+            var buffer = new List<DrugItem>(BatchSize);
             foreach (var url in drugUrls)
             {
                 if (++processed % 100 == 0)
@@ -105,7 +110,12 @@ public class ParsingManager
                     {
                         DrugsEngineTelemetry.DrugsParsedCounter.Add(drugItems.Count);
                         _logger.LogDebug("Успешно получено {Count} DrugItems с URL: {Url}", drugItems.Count, url);
-                        await UpdateDatabaseAsync(drugItems, cancellationToken);
+                        buffer.AddRange(drugItems);
+                        if (buffer.Count >= BatchSize)
+                        {
+                            await SaveBatchAsync(buffer, cancellationToken);
+                            buffer.Clear();
+                        }
                     }
                     else
                     {
@@ -124,6 +134,9 @@ public class ParsingManager
                     // Продолжаем обработку следующих URL
                 }
             }
+
+            if (buffer.Count > 0)
+                await SaveBatchAsync(buffer, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -134,7 +147,37 @@ public class ParsingManager
     }
 
     /// <summary>
-    /// Обновляет или добавляет цены в базе. Каждая строка — в своей области DI (свой DbContext):
+    /// Записывает пачку цен одной транзакцией (<see cref="BulkCreateOrUpdateDrugItemsCommand"/>).
+    /// Если пачка не записалась — пишет её построчно, чтобы одна плохая строка не теряла остальные.
+    /// </summary>
+    private async Task SaveBatchAsync(List<DrugItem> drugItems, CancellationToken cancellationToken)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            await using var scope = _scopeFactory.CreateAsyncScope();
+            var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
+            var result = await mediator.Send(new BulkCreateOrUpdateDrugItemsCommand(drugItems.ToList()), cancellationToken);
+            _logger.LogInformation(
+                "Пачка из {Count} цен записана за {ElapsedMs} мс: создано {Created}, обновлено {Updated}, новых препаратов {Drugs}, аптек {Stores}",
+                drugItems.Count, stopwatch.ElapsedMilliseconds, result.ItemsCreated, result.ItemsUpdated,
+                result.DrugsCreated, result.StoresCreated);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            DrugsEngineTelemetry.ParsingErrorsCounter.Add(1);
+            _logger.LogWarning(ex, "Пачка из {Count} цен не записалась одной транзакцией — записываем построчно",
+                drugItems.Count);
+            await UpdateDatabaseAsync(drugItems, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Обновляет или добавляет цены в базе построчно. Каждая строка — в своей области DI (свой DbContext):
     /// ошибка одной строки не оставляет «грязный» контекст для остальных.
     /// </summary>
     private async Task UpdateDatabaseAsync(List<DrugItem> drugItems, CancellationToken cancellationToken)
