@@ -14,4 +14,13 @@ public class DrugItemReadRepository(DrugsBotDbContext dbContext) : ReadRepositor
             FirstOrDefaultAsync(item =>
             item.DrugId == drugId && item.DrugStoreId == drugStoreId, cancellationToken);
     }
+
+    public async Task<List<DrugItem>> GetTrackedByDrugsAndPharmaciesAsync(IReadOnlyCollection<Guid> drugIds,
+        IReadOnlyCollection<Guid> drugStoreIds, CancellationToken cancellationToken)
+    {
+        if (drugIds.Count == 0 || drugStoreIds.Count == 0) return [];
+        return await _dbContext.DrugItems
+            .Where(item => drugIds.Contains(item.DrugId) && drugStoreIds.Contains(item.DrugStoreId))
+            .ToListAsync(cancellationToken);
+    }
 }

@@ -26,4 +26,24 @@ public class DrugStoreReadRepository(DrugsBotDbContext dbContext)
             .Where(s => s.DrugNetwork == network)
             .MaxAsync(s => (int?)s.Number, cancellationToken) ?? 0;
     }
+
+    public async Task<List<DrugStore>> GetTrackedByKeysAsync(IReadOnlyCollection<string> networks,
+        IReadOnlyCollection<string> externalKeys, IReadOnlyCollection<int> numbers, CancellationToken cancellationToken)
+    {
+        if (networks.Count == 0) return [];
+        return await _dbContext.DrugStores
+            .Where(s => networks.Contains(s.DrugNetwork) &&
+                        ((s.ExternalKey != null && externalKeys.Contains(s.ExternalKey)) || numbers.Contains(s.Number)))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<Dictionary<string, int>> GetMaxNumbersAsync(IReadOnlyCollection<string> networks, CancellationToken cancellationToken)
+    {
+        if (networks.Count == 0) return [];
+        return await _dbContext.DrugStores
+            .Where(s => networks.Contains(s.DrugNetwork))
+            .GroupBy(s => s.DrugNetwork)
+            .Select(g => new { Network = g.Key, Max = g.Max(s => s.Number) })
+            .ToDictionaryAsync(x => x.Network, x => x.Max, cancellationToken);
+    }
 }

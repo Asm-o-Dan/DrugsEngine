@@ -18,6 +18,11 @@ public abstract class WriteRepository<T>: IWriteRepository<T> where T : class
         await _dbContext.Set<T>().AddAsync(entity, cancellationToken);
     }
 
+    public async Task AddRangeAsync(IEnumerable<T> entities, CancellationToken cancellationToken = default)
+    {
+        await _dbContext.Set<T>().AddRangeAsync(entities, cancellationToken);
+    }
+
     public Task UpdateAsync(T entity, CancellationToken cancellationToken = default)
     {
         var entry = _dbContext.Entry(entity);

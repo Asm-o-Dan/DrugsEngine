@@ -12,6 +12,11 @@ public interface IWriteRepository<T> where T : class
     Task AddAsync(T entity, CancellationToken cancellationToken = default);
     
     /// <summary>
+    /// Добавить пачку сущностей (сохраняются одним SaveChanges)
+    /// </summary>
+    Task AddRangeAsync(IEnumerable<T> entities, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Метод для обновления сущности
     /// </summary>
     /// <param name="entity"></param>
